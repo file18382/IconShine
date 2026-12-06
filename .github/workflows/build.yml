@@ -97,7 +97,7 @@ jobs:
           
               // Parent view class names containing this text are treated as app icons.
               // Check logcat for "IconShine seen:" lines and tighten this if needed.
-              private val parentMatch = "IconView"
+              private val parentMatch = "Icon"
               private val seen = HashSet<String>()
           
               private val gloss = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -108,6 +108,7 @@ jobs:
           
               override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
                   if (lpparam.packageName != "com.sec.android.app.launcher") return
+                  XposedBridge.log("IconShine loaded in launcher")
           
                   XposedHelpers.findAndHookMethod(
                       ImageView::class.java, "onDraw", Canvas::class.java,
@@ -115,12 +116,15 @@ jobs:
                           override fun afterHookedMethod(p: MethodHookParam) {
                               try {
                                   val v = p.thisObject as ImageView
-                                  val pn = v.parent?.javaClass?.name ?: return
-                                  if (seen.add(pn)) XposedBridge.log("IconShine seen: $pn ${v.width}x${v.height}")
-                                  if (!pn.contains(parentMatch, true)) return
                                   val d = v.resources.displayMetrics.density
                                   val w = v.width.toFloat(); val h = v.height.toFloat()
                                   if (w < 40 * d || w > 110 * d || abs(w - h) > 4 * d) return
+                                  var chain = v.javaClass.name
+                                  var a = v.parent
+                                  var i = 0
+                                  while (a != null && i < 3) { chain += " < " + a.javaClass.name; a = a.parent; i++ }
+                                  if (seen.add(chain)) XposedBridge.log("IconShine seen: $chain ${v.width}x${v.height}")
+                                  if (!chain.contains(parentMatch, true)) return
                                   drawShine(p.args[0] as Canvas, RectF(
                                       v.paddingLeft.toFloat(), v.paddingTop.toFloat(),
                                       w - v.paddingRight, h - v.paddingBottom))
