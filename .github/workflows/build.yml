@@ -1,0 +1,176 @@
+name: Build IconShine
+on:
+  workflow_dispatch:
+  push:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+      - name: Create project files
+        run: |
+          mkdir -p $(dirname settings.gradle.kts)
+          cat > settings.gradle.kts <<'EOF_FILE'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral(); maven("https://api.xposed.info/") }
+          }
+          rootProject.name = "IconShine"
+          include(":app")
+          EOF_FILE
+          mkdir -p $(dirname build.gradle.kts)
+          cat > build.gradle.kts <<'EOF_FILE'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF_FILE
+          mkdir -p $(dirname app/build.gradle.kts)
+          cat > app/build.gradle.kts <<'EOF_FILE'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.example.iconshine"
+              compileSdk = 35
+              defaultConfig {
+                  applicationId = "com.example.iconshine"
+                  minSdk = 33; targetSdk = 35
+                  versionCode = 1; versionName = "1.0"
+              }
+              buildTypes { release { isMinifyEnabled = false } }
+              compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+              kotlinOptions { jvmTarget = "17" }
+          }
+          dependencies { compileOnly("de.robv.android.xposed:api:82") }
+          EOF_FILE
+          mkdir -p $(dirname app/src/main/AndroidManifest.xml)
+          cat > app/src/main/AndroidManifest.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application android:label="Icon Shine" android:allowBackup="false">
+                  <meta-data android:name="xposedmodule" android:value="true" />
+                  <meta-data android:name="xposeddescription" android:value="One UI 8.5 style icon shine for the One UI launcher" />
+                  <meta-data android:name="xposedminversion" android:value="93" />
+                  <meta-data android:name="xposedscope" android:resource="@array/xposed_scope" />
+              </application>
+          </manifest>
+          EOF_FILE
+          mkdir -p $(dirname app/src/main/assets/xposed_init)
+          cat > app/src/main/assets/xposed_init <<'EOF_FILE'
+          com.example.iconshine.MainHook
+          EOF_FILE
+          mkdir -p $(dirname app/src/main/res/values/arrays.xml)
+          cat > app/src/main/res/values/arrays.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string-array name="xposed_scope">
+                  <item>com.sec.android.app.launcher</item>
+              </string-array>
+          </resources>
+          EOF_FILE
+          mkdir -p $(dirname app/src/main/kotlin/com/example/iconshine/MainHook.kt)
+          cat > app/src/main/kotlin/com/example/iconshine/MainHook.kt <<'EOF_FILE'
+          package com.example.iconshine
+          
+          import android.graphics.*
+          import android.widget.ImageView
+          import de.robv.android.xposed.IXposedHookLoadPackage
+          import de.robv.android.xposed.XC_MethodHook
+          import de.robv.android.xposed.XposedBridge
+          import de.robv.android.xposed.XposedHelpers
+          import de.robv.android.xposed.callbacks.XC_LoadPackage
+          import kotlin.math.abs
+          import kotlin.math.cos
+          import kotlin.math.pow
+          import kotlin.math.sign
+          import kotlin.math.sin
+          
+          class MainHook : IXposedHookLoadPackage {
+          
+              // Parent view class names containing this text are treated as app icons.
+              // Check logcat for "IconShine seen:" lines and tighten this if needed.
+              private val parentMatch = "IconView"
+              private val seen = HashSet<String>()
+          
+              private val gloss = Paint(Paint.ANTI_ALIAS_FLAG)
+              private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+              private val path = Path()
+              private var lastW = -1f
+              private var lastH = -1f
+          
+              override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
+                  if (lpparam.packageName != "com.sec.android.app.launcher") return
+          
+                  XposedHelpers.findAndHookMethod(
+                      ImageView::class.java, "onDraw", Canvas::class.java,
+                      object : XC_MethodHook() {
+                          override fun afterHookedMethod(p: MethodHookParam) {
+                              try {
+                                  val v = p.thisObject as ImageView
+                                  val pn = v.parent?.javaClass?.name ?: return
+                                  if (seen.add(pn)) XposedBridge.log("IconShine seen: $pn ${v.width}x${v.height}")
+                                  if (!pn.contains(parentMatch, true)) return
+                                  val d = v.resources.displayMetrics.density
+                                  val w = v.width.toFloat(); val h = v.height.toFloat()
+                                  if (w < 40 * d || w > 110 * d || abs(w - h) > 4 * d) return
+                                  drawShine(p.args[0] as Canvas, RectF(
+                                      v.paddingLeft.toFloat(), v.paddingTop.toFloat(),
+                                      w - v.paddingRight, h - v.paddingBottom))
+                              } catch (t: Throwable) {
+                                  XposedBridge.log(t)
+                              }
+                          }
+                      })
+              }
+          
+              private fun drawShine(c: Canvas, r: RectF) {
+                  if (r.width() != lastW || r.height() != lastH) {
+                      lastW = r.width(); lastH = r.height()
+                      buildPath(r)
+                      gloss.shader = LinearGradient(r.left, r.top, r.centerX(), r.centerY(),
+                          0x38FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)
+                      rim.strokeWidth = r.width() * 0.018f
+                      rim.shader = LinearGradient(r.left, r.top, r.right, r.bottom,
+                          intArrayOf(0x99FFFFFF.toInt(), 0x00FFFFFF, 0x30FFFFFF),
+                          floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
+                  }
+                  val save = c.save()
+                  c.clipPath(path)
+                  c.drawPath(path, gloss)
+                  // inset the rim by half its stroke so it sits inside the edge
+                  c.translate(0f, 0f)
+                  c.drawPath(path, rim)
+                  c.restoreToCount(save)
+              }
+          
+              // Superellipse (squircle) approximating the One UI icon shape
+              private fun buildPath(r: RectF) {
+                  path.reset()
+                  val n = 4.6
+                  val rx = r.width() / 2f; val ry = r.height() / 2f
+                  val steps = 96
+                  for (i in 0..steps) {
+                      val t = 2 * Math.PI * i / steps
+                      val ct = cos(t); val st = sin(t)
+                      val x = r.centerX() + (abs(ct).pow(2 / n) * sign(ct) * rx).toFloat()
+                      val y = r.centerY() + (abs(st).pow(2 / n) * sign(st) * ry).toFloat()
+                      if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                  }
+                  path.close()
+              }
+          }
+          EOF_FILE
+      - name: Build
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: IconShine-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
