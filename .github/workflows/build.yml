@@ -95,16 +95,13 @@ jobs:
           
           class MainHook : IXposedHookLoadPackage {
           
-              // Parent view class names containing this text are treated as app icons.
-              // Check logcat for "IconShine seen:" lines and tighten this if needed.
-              private val parentMatch = "Icon"
               private val seen = HashSet<String>()
           
               private val gloss = Paint(Paint.ANTI_ALIAS_FLAG)
               private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
               private val path = Path()
-              private var lastW = -1f
-              private var lastH = -1f
+              private val lastRect = RectF()
+              private val tmp = RectF()
           
               override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
                   if (lpparam.packageName != "com.sec.android.app.launcher") return
@@ -124,10 +121,19 @@ jobs:
                                   var i = 0
                                   while (a != null && i < 3) { chain += " < " + a.javaClass.name; a = a.parent; i++ }
                                   if (seen.add(chain)) XposedBridge.log("IconShine seen: $chain ${v.width}x${v.height}")
-                                  if (!chain.contains(parentMatch, true)) return
-                                  drawShine(p.args[0] as Canvas, RectF(
-                                      v.paddingLeft.toFloat(), v.paddingTop.toFloat(),
-                                      w - v.paddingRight, h - v.paddingBottom))
+                                  // Launcher's own (non android.*) ImageView subclass inside honeyspace views
+                                  if (v.javaClass.name.startsWith("android.") || !chain.contains("honeyspace", true)) return
+                                  val dr = v.drawable
+                                  val r = tmp
+                                  if (dr != null && dr.bounds.width() > 0) {
+                                      r.set(dr.bounds)
+                                      v.imageMatrix.mapRect(r)
+                                      r.offset(v.paddingLeft.toFloat(), v.paddingTop.toFloat())
+                                  } else {
+                                      r.set(v.paddingLeft.toFloat(), v.paddingTop.toFloat(),
+                                          w - v.paddingRight, h - v.paddingBottom)
+                                  }
+                                  drawShine(p.args[0] as Canvas, r)
                               } catch (t: Throwable) {
                                   XposedBridge.log(t)
                               }
@@ -136,8 +142,8 @@ jobs:
               }
           
               private fun drawShine(c: Canvas, r: RectF) {
-                  if (r.width() != lastW || r.height() != lastH) {
-                      lastW = r.width(); lastH = r.height()
+                  if (r != lastRect) {
+                      lastRect.set(r)
                       buildPath(r)
                       gloss.shader = LinearGradient(r.left, r.top, r.centerX(), r.centerY(),
                           0x38FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)
