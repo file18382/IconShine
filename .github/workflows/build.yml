@@ -88,20 +88,19 @@ jobs:
           import de.robv.android.xposed.XposedHelpers
           import de.robv.android.xposed.callbacks.XC_LoadPackage
           import kotlin.math.abs
-          import kotlin.math.cos
-          import kotlin.math.pow
-          import kotlin.math.sign
-          import kotlin.math.sin
           
           class MainHook : IXposedHookLoadPackage {
           
               private val seen = HashSet<String>()
           
-              private val gloss = Paint(Paint.ANTI_ALIAS_FLAG)
-              private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-              private val path = Path()
-              private val lastRect = RectF()
-              private val tmp = RectF()
+              private val gloss = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+              }
+              private val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+              }
+              private var lastW = -1f
+              private var lastH = -1f
           
               override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
                   if (lpparam.packageName != "com.sec.android.app.launcher") return
@@ -110,71 +109,58 @@ jobs:
                   XposedHelpers.findAndHookMethod(
                       ImageView::class.java, "onDraw", Canvas::class.java,
                       object : XC_MethodHook() {
-                          override fun afterHookedMethod(p: MethodHookParam) {
+                          override fun beforeHookedMethod(p: MethodHookParam) {
                               try {
                                   val v = p.thisObject as ImageView
-                                  val d = v.resources.displayMetrics.density
-                                  val w = v.width.toFloat(); val h = v.height.toFloat()
-                                  if (w < 40 * d || w > 110 * d || abs(w - h) > 4 * d) return
-                                  var chain = v.javaClass.name
-                                  var a = v.parent
-                                  var i = 0
-                                  while (a != null && i < 3) { chain += " < " + a.javaClass.name; a = a.parent; i++ }
-                                  if (seen.add(chain)) XposedBridge.log("IconShine seen: $chain ${v.width}x${v.height}")
-                                  // Launcher's own (non android.*) ImageView subclass inside honeyspace views
-                                  if (v.javaClass.name.startsWith("android.") || !chain.contains("honeyspace", true)) return
-                                  val dr = v.drawable
-                                  val r = tmp
-                                  if (dr != null && dr.bounds.width() > 0) {
-                                      r.set(dr.bounds)
-                                      v.imageMatrix.mapRect(r)
-                                      r.offset(v.paddingLeft.toFloat(), v.paddingTop.toFloat())
-                                  } else {
-                                      r.set(v.paddingLeft.toFloat(), v.paddingTop.toFloat(),
-                                          w - v.paddingRight, h - v.paddingBottom)
-                                  }
-                                  drawShine(p.args[0] as Canvas, r)
+                                  if (!isIcon(v)) return
+                                  // Draw the icon into its own layer so the shine can be
+                                  // masked to the icon's real shape (SRC_ATOP).
+                                  val id = (p.args[0] as Canvas).saveLayer(
+                                      0f, 0f, v.width.toFloat(), v.height.toFloat(), null)
+                                  p.setObjectExtra("isl", id)
                               } catch (t: Throwable) {
                                   XposedBridge.log(t)
+                              }
+                          }
+          
+                          override fun afterHookedMethod(p: MethodHookParam) {
+                              val id = p.getObjectExtra("isl") as? Int ?: return
+                              val c = p.args[0] as Canvas
+                              try {
+                                  val v = p.thisObject as ImageView
+                                  drawShine(c, v.width.toFloat(), v.height.toFloat())
+                              } catch (t: Throwable) {
+                                  XposedBridge.log(t)
+                              } finally {
+                                  c.restoreToCount(id)
                               }
                           }
                       })
               }
           
-              private fun drawShine(c: Canvas, r: RectF) {
-                  if (r != lastRect) {
-                      lastRect.set(r)
-                      buildPath(r)
-                      gloss.shader = LinearGradient(r.left, r.top, r.centerX(), r.centerY(),
-                          0x38FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)
-                      rim.strokeWidth = r.width() * 0.018f
-                      rim.shader = LinearGradient(r.left, r.top, r.right, r.bottom,
-                          intArrayOf(0x99FFFFFF.toInt(), 0x00FFFFFF, 0x30FFFFFF),
-                          floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
-                  }
-                  val save = c.save()
-                  c.clipPath(path)
-                  c.drawPath(path, gloss)
-                  // inset the rim by half its stroke so it sits inside the edge
-                  c.translate(0f, 0f)
-                  c.drawPath(path, rim)
-                  c.restoreToCount(save)
+              private fun isIcon(v: ImageView): Boolean {
+                  val d = v.resources.displayMetrics.density
+                  val w = v.width.toFloat(); val h = v.height.toFloat()
+                  if (w < 40 * d || w > 110 * d || abs(w - h) > 4 * d) return false
+                  var chain = v.javaClass.name
+                  var a = v.parent
+                  var i = 0
+                  while (a != null && i < 3) { chain += " < " + a.javaClass.name; a = a.parent; i++ }
+                  if (seen.add(chain)) XposedBridge.log("IconShine seen: $chain ${v.width}x${v.height}")
+                  // Launcher's own (non android.*) ImageView subclass inside honeyspace views
+                  return !v.javaClass.name.startsWith("android.") && chain.contains("honeyspace", true)
               }
           
-              // Superellipse (squircle) approximating the One UI icon shape
-              private fun buildPath(r: RectF) {
-                  path.reset()
-                  val n = 4.6
-                  val rx = r.width() / 2f; val ry = r.height() / 2f
-                  val steps = 96
-                  for (i in 0..steps) {
-                      val t = 2 * Math.PI * i / steps
-                      val ct = cos(t); val st = sin(t)
-                      val x = r.centerX() + (abs(ct).pow(2 / n) * sign(ct) * rx).toFloat()
-                      val y = r.centerY() + (abs(st).pow(2 / n) * sign(st) * ry).toFloat()
-                      if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+              private fun drawShine(c: Canvas, w: Float, h: Float) {
+                  if (w != lastW || h != lastH) {
+                      lastW = w; lastH = h
+                      gloss.shader = LinearGradient(0f, 0f, w * 0.8f, h * 0.8f,
+                          0x66FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)
+                      glow.shader = LinearGradient(w, h, w * 0.4f, h * 0.4f,
+                          0x28FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)
                   }
-                  path.close()
+                  c.drawRect(0f, 0f, w, h, gloss)
+                  c.drawRect(0f, 0f, w, h, glow)
               }
           }
           EOF_FILE
